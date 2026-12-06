@@ -1,91 +1,50 @@
-// news-image-20261206 — "The World in One Day"
-// A newspaper front page summing up Sunday 6 December 2026 in one image.
-// Drawn entirely in code: own PNG encoder, own 5x7 bitmap font, own pictograms.
-// Node 22 standard library only. Deterministic: no time, no randomness, no network.
+// The World in One Day — 6 December 2026 (round 2)
+// A hand-drawn newspaper front page summing up Sunday 6 December 2026's
+// world news in twelve stories. Node 22, standard library only.
+// Own 5x7 bitmap font, own PNG encoder (node:zlib + CRC32). No network,
+// no Date.now, no Math.random: two runs are byte-identical.
+// Writes entry.png into MAKEFUN_OUTPUT_DIR (default ./out).
+
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { deflateSync } from "node:zlib";
+import * as zlib from "node:zlib";
 
+// ---------------------------------------------------------------- palette
+const PAPER: number[] = [247, 242, 231]; // newsprint cream
+const PANEL: number[] = [255, 253, 246]; // slightly lighter panel
+const INK: number[] = [26, 26, 26]; // black ink
+const RED: number[] = [176, 32, 32]; // accent red
+const BLUE: number[] = [31, 78, 121]; // accent blue
+const GREY: number[] = [120, 112, 96]; // hairline grey
+
+// ------------------------------------------------------------- framebuffer
 const W = 1024;
 const H = 1024;
+const img = Buffer.alloc(W * H * 3);
 
-// ---- palette (restrained: paper, ink, one red, one blue) ----
-type RGB = [number, number, number];
-const PAPER: RGB = [248, 244, 233];
-const PANEL: RGB = [255, 253, 246];
-const INK: RGB = [22, 22, 26];
-const RED: RGB = [176, 32, 32];
-const BLUE: RGB = [26, 66, 138];
-const GREY: RGB = [128, 124, 114];
-const LIGHT: RGB = [226, 220, 205];
-const SKY: RGB = [205, 220, 232];
-const SEA: RGB = [64, 110, 168];
-const ORANGE: RGB = [224, 110, 28];
-const FLAME: RGB = [240, 178, 32];
-const BROWN: RGB = [122, 96, 66];
-const GREEN: RGB = [58, 104, 66];
-
-// ---- canvas ----
-const px = new Uint8Array(W * H * 3);
-function fillAll(c: RGB): void {
-  for (let i = 0; i < W * H; i++) {
-    px[i * 3] = c[0];
-    px[i * 3 + 1] = c[1];
-    px[i * 3 + 2] = c[2];
-  }
-}
-function setPx(x: number, y: number, c: RGB): void {
+function px(x: number, y: number, c: number[]): void {
   if (x < 0 || y < 0 || x >= W || y >= H) return;
   const i = (y * W + x) * 3;
-  px[i] = c[0];
-  px[i + 1] = c[1];
-  px[i + 2] = c[2];
+  img[i] = c[0];
+  img[i + 1] = c[1];
+  img[i + 2] = c[2];
 }
-function fillRect(x: number, y: number, w: number, h: number, c: RGB): void {
-  const x0 = Math.max(0, x);
-  const y0 = Math.max(0, y);
-  const x1 = Math.min(W, x + w);
-  const y1 = Math.min(H, y + h);
-  for (let yy = y0; yy < y1; yy++) {
-    for (let xx = x0; xx < x1; xx++) {
-      const i = (yy * W + xx) * 3;
-      px[i] = c[0];
-      px[i + 1] = c[1];
-      px[i + 2] = c[2];
-    }
-  }
+function fillRect(x: number, y: number, w: number, h: number, c: number[]): void {
+  for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) px(i, j, c);
 }
-function fillCircle(cx: number, cy: number, r: number, c: RGB): void {
-  for (let y = -r; y <= r; y++) {
-    const dx = Math.floor(Math.sqrt(r * r - y * y));
-    for (let x = -dx; x <= dx; x++) setPx(cx + x, cy + y, c);
-  }
+function rect(x: number, y: number, w: number, h: number, c: number[]): void {
+  fillRect(x, y, w, 1, c);
+  fillRect(x, y + h - 1, w, 1, c);
+  fillRect(x, y, 1, h, c);
+  fillRect(x + w - 1, y, 1, h, c);
 }
-// Filled triangle via scanline edge walk.
-function fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, c: RGB): void {
-  const minY = Math.max(0, Math.min(y0, y1, y2));
-  const maxY = Math.min(H - 1, Math.max(y0, y1, y2));
-  for (let y = minY; y <= maxY; y++) {
-    const xs: number[] = [];
-    const edges: Array<[number, number, number, number]> = [
-      [x0, y0, x1, y1],
-      [x1, y1, x2, y2],
-      [x2, y2, x0, y0],
-    ];
-    for (const [ax, ay, bx, by] of edges) {
-      if ((ay <= y && by > y) || (by <= y && ay > y)) {
-        xs.push(ax + ((y - ay) * (bx - ax)) / (by - ay));
-      }
-    }
-    if (xs.length >= 2) {
-      const a = Math.max(0, Math.floor(Math.min(...xs)));
-      const b = Math.min(W - 1, Math.ceil(Math.max(...xs)));
-      for (let x = a; x <= b; x++) setPx(x, y, c);
-    }
-  }
+function hline(x: number, y: number, w: number, c: number[]): void {
+  fillRect(x, y, w, 1, c);
 }
-// Bresenham line with square thickness.
-function drawLine(x0: number, y0: number, x1: number, y1: number, t: number, c: RGB): void {
+function vline(x: number, y: number, h: number, c: number[]): void {
+  fillRect(x, y, 1, h, c);
+}
+function line(x0: number, y0: number, x1: number, y1: number, c: number[]): void {
   const dx = Math.abs(x1 - x0);
   const dy = -Math.abs(y1 - y0);
   const sx = x0 < x1 ? 1 : -1;
@@ -93,9 +52,8 @@ function drawLine(x0: number, y0: number, x1: number, y1: number, t: number, c: 
   let err = dx + dy;
   let x = x0;
   let y = y0;
-  const half = Math.floor(t / 2);
   for (;;) {
-    fillRect(x - half, y - half, t, t, c);
+    px(x, y, c);
     if (x === x1 && y === y1) break;
     const e2 = 2 * err;
     if (e2 >= dy) {
@@ -108,331 +66,463 @@ function drawLine(x0: number, y0: number, x1: number, y1: number, t: number, c: 
     }
   }
 }
-
-// ---- 5x7 bitmap font (written by hand) ----
-const GLYPHS: Record<string, string[]> = {
-  A: [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
-  B: ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
-  C: [".####", "#....", "#....", "#....", "#....", "#....", ".####"],
-  D: ["###..", "#..#.", "#...#", "#...#", "#...#", "#..#.", "###.."],
-  E: ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
-  F: ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
-  G: [".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."],
-  H: ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
-  I: ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####"],
-  J: ["..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."],
-  K: ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
-  L: ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
-  M: ["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"],
-  N: ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
-  O: [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
-  P: ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
-  Q: [".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"],
-  R: ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
-  S: [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
-  T: ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
-  U: ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
-  V: ["#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."],
-  W: ["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"],
-  X: ["#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"],
-  Y: ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
-  Z: ["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"],
-  "0": [".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."],
-  "1": ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
-  "2": [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
-  "3": ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
-  "4": ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
-  "5": ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
-  "6": [".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."],
-  "7": ["#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#.."],
-  "8": [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
-  "9": [".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."],
-  " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
-  ".": [".....", ".....", ".....", ".....", ".....", ".##..", ".##.."],
-  ",": [".....", ".....", ".....", ".....", "..##.", "..#..", ".#..."],
-  ":": [".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."],
-  ";": [".....", ".##..", ".##..", ".....", ".##..", "..#..", ".#..."],
-  "-": [".....", ".....", ".....", ".###.", ".....", ".....", "....."],
-  "/": ["....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."],
-  "(": ["...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."],
-  ")": [".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."],
-  "!": ["..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."],
-  "?": [".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."],
-  "+": [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
-  "&": [".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"],
-  "%": ["#...#", "#..#.", "...#.", "..#..", ".#...", "#..#.", "#..#."],
-  "=": [".....", ".....", "#####", ".....", "#####", ".....", "....."],
-  "'": ["..#..", "..#..", "..#..", ".....", ".....", ".....", "....."],
-};
-const BLANK = [".....", ".....", ".....", ".....", ".....", ".....", "....."];
-
-function drawChar(x: number, y: number, ch: string, s: number, c: RGB): void {
-  const g = GLYPHS[ch] ?? BLANK;
-  for (let r = 0; r < 7; r++) {
-    for (let col = 0; col < 5; col++) {
-      if (g[r][col] === "#") fillRect(x + col * s, y + r * s, s, s, c);
+function circle(cx: number, cy: number, r: number, c: number[]): void {
+  let x = r;
+  let y = 0;
+  let err = 0;
+  while (x >= y) {
+    px(cx + x, cy + y, c);
+    px(cx + y, cy + x, c);
+    px(cx - y, cy + x, c);
+    px(cx - x, cy + y, c);
+    px(cx - x, cy - y, c);
+    px(cx - y, cy - x, c);
+    px(cx + y, cy - x, c);
+    px(cx + x, cy - y, c);
+    y += 1;
+    err += 1 + 2 * y;
+    if (2 * (err - x) + 1 > 0) {
+      x -= 1;
+      err += 1 - 2 * x;
     }
   }
 }
-function textWidth(t: string, s: number): number {
-  return t.length === 0 ? 0 : t.length * 6 * s - s;
-}
-function drawText(x: number, y: number, t: string, s: number, c: RGB): void {
-  const up = t.toUpperCase();
-  for (let i = 0; i < up.length; i++) {
-    drawChar(x + i * 6 * s, y, up[i], s, c);
+function fillCircle(cx: number, cy: number, r: number, c: number[]): void {
+  for (let dy = -r; dy <= r; dy++) {
+    const w = Math.floor(Math.sqrt(r * r - dy * dy));
+    fillRect(cx - w, cy + dy, 2 * w + 1, 1, c);
   }
 }
-function drawTextCentered(cx: number, y: number, t: string, s: number, c: RGB): void {
-  drawText(cx - Math.floor(textWidth(t, s) / 2), y, t, s, c);
+function fillTri(
+  x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, c: number[],
+): void {
+  const minY = Math.min(y0, y1, y2);
+  const maxY = Math.max(y0, y1, y2);
+  const edges = [
+    [x0, y0, x1, y1],
+    [x1, y1, x2, y2],
+    [x2, y2, x0, y0],
+  ];
+  for (let y = minY; y <= maxY; y++) {
+    const xs: number[] = [];
+    for (const [ax, ay, bx, by] of edges) {
+      if ((ay <= y && by > y) || (by <= y && ay > y)) {
+        xs.push(ax + ((y - ay) * (bx - ax)) / (by - ay));
+      }
+    }
+    if (xs.length >= 2) {
+      const a = Math.round(Math.min(...xs));
+      const b = Math.round(Math.max(...xs));
+      fillRect(a, y, b - a + 1, 1, c);
+    }
+  }
 }
-// Greedy word wrap into lines no wider than maxW px at scale s.
-function wrapText(t: string, s: number, maxW: number): string[] {
-  const words = t.split(" ");
+// Points on the upper half of a circle (for arches and domes).
+function arcTop(cx: number, cy: number, r: number, c: number[]): void {
+  for (let a = 0; a <= 180; a += 4) {
+    const rad = (a * Math.PI) / 180;
+    px(Math.round(cx + r * Math.cos(rad)), Math.round(cy - r * Math.sin(rad)), c);
+  }
+}
+
+// ------------------------------------------------------------------- font
+// Hand-set 5x7 bitmap glyphs, uppercase + digits + punctuation.
+const GLYPHS: Record<string, string[]> = {
+  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+  B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
+  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+  D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+  G: ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
+  H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+  I: ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+  J: ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
+  K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
+  L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+  M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+  Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
+  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+  W: ["10001", "10001", "10001", "10101", "10101", "10101", "01010"],
+  X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+  Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+  Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
+  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+  "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+  "3": ["11111", "00010", "00100", "00010", "00001", "10001", "01110"],
+  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+  " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
+  ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
+  ",": ["00000", "00000", "00000", "00000", "01100", "00100", "01000"],
+  ":": ["00000", "01100", "01100", "00000", "01100", "01100", "00000"],
+  ";": ["00000", "01100", "01100", "00000", "01100", "00100", "01000"],
+  "'": ["00100", "00100", "01000", "00000", "00000", "00000", "00000"],
+  "-": ["00000", "00000", "00000", "01110", "00000", "00000", "00000"],
+  "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
+  "?": ["01110", "10001", "00001", "00110", "00100", "00000", "00100"],
+  "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
+  ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
+  "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
+  $: ["00100", "01111", "10100", "01110", "00101", "11110", "00100"],
+  "%": ["11001", "11010", "00010", "00100", "01000", "01011", "10011"],
+  "&": ["01100", "10010", "10100", "01000", "10101", "10010", "01101"],
+  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
+  "=": ["00000", "00000", "11111", "00000", "11111", "00000", "00000"],
+  '"': ["01010", "01010", "01010", "00000", "00000", "00000", "00000"],
+  "#": ["01010", "01010", "11111", "01010", "11111", "01010", "01010"],
+};
+
+function textWidth(s: string, scale: number): number {
+  if (s.length === 0) return 0;
+  return s.length * 6 * scale - scale;
+}
+function drawText(x: number, y: number, s: string, scale: number, c: number[]): void {
+  let cx = x;
+  for (const ch of s) {
+    const g = GLYPHS[ch] ?? GLYPHS["?"];
+    for (let r = 0; r < 7; r++) {
+      for (let col = 0; col < 5; col++) {
+        if (g[r][col] === "1") {
+          fillRect(cx + col * scale, y + r * scale, scale, scale, c);
+        }
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+function drawTextCentered(y: number, s: string, scale: number, c: number[]): void {
+  drawText(Math.round((W - textWidth(s, scale)) / 2), y, s, scale, c);
+}
+// Greedy word wrap: no word is ever split.
+function wrap(text: string, maxChars: number): string[] {
+  const words = text.split(" ");
   const lines: string[] = [];
   let cur = "";
   for (const w of words) {
-    const next = cur === "" ? w : cur + " " + w;
-    if (textWidth(next, s) <= maxW) {
-      cur = next;
+    if (cur === "") {
+      cur = w;
+    } else if (cur.length + 1 + w.length <= maxChars) {
+      cur += " " + w;
     } else {
-      if (cur !== "") lines.push(cur);
+      lines.push(cur);
       cur = w;
     }
   }
   if (cur !== "") lines.push(cur);
   return lines;
 }
-
-// ---- pictograms (each drawn inside a 150x150 box at bx,by) ----
-function picCourthouse(bx: number, by: number): void {
-  fillRect(bx, by, 150, 150, LIGHT);
-  // pediment
-  fillTriangle(bx + 15, by + 38, bx + 135, by + 38, bx + 75, by + 14, INK);
-  fillRect(bx + 15, by + 38, 120, 8, INK);
-  // columns
-  for (const cx of [28, 57, 86, 115]) {
-    fillRect(bx + cx, by + 50, 10, 62, INK);
-  }
-  // door
-  fillRect(bx + 65, by + 82, 20, 30, RED);
-  // steps
-  fillRect(bx + 15, by + 112, 120, 7, INK);
-  fillRect(bx + 8, by + 119, 134, 7, INK);
-  fillRect(bx + 2, by + 126, 146, 7, GREY);
-  // small flag on top
-  drawLine(bx + 75, by + 4, bx + 75, by + 14, 2, INK);
-  fillRect(bx + 75, by + 4, 16, 9, RED);
-}
-function picTunnelFire(bx: number, by: number): void {
-  fillRect(bx, by, 150, 150, LIGHT);
-  // tunnel mouth: dark arch
-  fillRect(bx + 25, by + 45, 100, 75, INK);
-  fillCircle(bx + 75, by + 45, 50, INK);
-  fillRect(bx + 25, by + 40, 100, 10, INK);
-  // road
-  fillRect(bx + 25, by + 104, 100, 16, GREY);
-  fillRect(bx + 45, by + 111, 14, 3, PAPER);
-  fillRect(bx + 68, by + 111, 14, 3, PAPER);
-  fillRect(bx + 91, by + 111, 14, 3, PAPER);
-  // flames inside the tunnel
-  fillTriangle(bx + 55, by + 100, bx + 70, by + 100, bx + 62, by + 62, ORANGE);
-  fillTriangle(bx + 72, by + 100, bx + 92, by + 100, bx + 84, by + 56, RED);
-  fillTriangle(bx + 88, by + 100, bx + 102, by + 100, bx + 96, by + 76, FLAME);
-  fillTriangle(bx + 62, by + 100, bx + 78, by + 100, bx + 70, by + 82, FLAME);
-  // smoke
-  fillCircle(bx + 62, by + 44, 8, GREY);
-  fillCircle(bx + 84, by + 38, 10, GREY);
-}
-function picMine(bx: number, by: number): void {
-  fillRect(bx, by, 150, 150, LIGHT);
-  // mountain
-  fillTriangle(bx + 8, by + 130, bx + 75, by + 18, bx + 142, by + 130, BROWN);
-  fillTriangle(bx + 55, by + 52, bx + 75, by + 18, bx + 95, by + 52, PAPER);
-  // mine entrance: dark arch
-  fillRect(bx + 58, by + 96, 34, 34, INK);
-  fillCircle(bx + 75, by + 96, 17, INK);
-  fillRect(bx + 58, by + 92, 34, 8, INK);
-  // support beams
-  fillRect(bx + 62, by + 100, 4, 30, BROWN);
-  fillRect(bx + 84, by + 100, 4, 30, BROWN);
-  // rocks
-  fillCircle(bx + 22, by + 132, 7, GREY);
-  fillCircle(bx + 128, by + 134, 6, GREY);
-  fillCircle(bx + 110, by + 128, 5, GREY);
-  // warning sign
-  fillRect(bx + 106, by + 94, 26, 20, FLAME);
-  drawText(bx + 114, by + 97, "!", 2, INK);
-}
-function picGulf(bx: number, by: number): void {
-  fillRect(bx, by, 150, 150, SKY);
-  // sun
-  fillCircle(bx + 122, by + 26, 14, FLAME);
-  // sea
-  fillRect(bx, by + 92, 150, 58, SEA);
-  drawLine(bx + 8, by + 106, bx + 60, by + 106, 3, PANEL);
-  drawLine(bx + 84, by + 118, bx + 142, by + 118, 3, PANEL);
-  drawLine(bx + 8, by + 132, bx + 70, by + 132, 3, PANEL);
-  // jet silhouette over the sea
-  fillTriangle(bx + 28, by + 66, bx + 108, by + 66, bx + 122, by + 58, INK);
-  fillTriangle(bx + 108, by + 66, bx + 122, by + 58, bx + 122, by + 72, INK);
-  fillTriangle(bx + 58, by + 66, bx + 82, by + 66, bx + 62, by + 84, INK);
-  fillTriangle(bx + 92, by + 66, bx + 104, by + 66, bx + 98, by + 80, INK);
-  fillRect(bx + 30, by + 62, 78, 7, INK);
-  // missile streak hint
-  drawLine(bx + 14, by + 40, bx + 44, by + 52, 2, RED);
-  drawLine(bx + 22, by + 32, bx + 48, by + 44, 2, RED);
-}
-function picSoldier(bx: number, by: number): void {
-  fillRect(bx, by, 150, 150, LIGHT);
-  // ground line
-  fillRect(bx + 12, by + 132, 126, 4, GREY);
-  // soldier silhouette
-  fillCircle(bx + 66, by + 42, 14, INK); // head
-  fillRect(bx + 48, by + 30, 36, 10, INK); // helmet brim
-  fillRect(bx + 52, by + 56, 28, 44, INK); // torso
-  fillRect(bx + 54, by + 100, 10, 32, INK); // leg
-  fillRect(bx + 68, by + 100, 10, 32, INK); // leg
-  // rifle held diagonally
-  drawLine(bx + 88, by + 52, bx + 118, by + 104, 5, INK);
-  drawLine(bx + 96, by + 58, bx + 106, by + 58, 3, INK);
-  // rising bars, top right: the mounting toll
-  fillRect(bx + 106, by + 34, 8, 10, RED);
-  fillRect(bx + 117, by + 27, 8, 17, RED);
-  fillRect(bx + 128, by + 20, 8, 24, RED);
-  fillRect(bx + 104, by + 44, 34, 2, RED);
-}
-function picCapitol(bx: number, by: number): void {
-  fillRect(bx, by, 150, 150, LIGHT);
-  // flag pole + flag
-  drawLine(bx + 75, by + 8, bx + 75, by + 34, 2, INK);
-  fillRect(bx + 75, by + 8, 18, 10, RED);
-  // dome
-  fillCircle(bx + 75, by + 52, 26, BLUE);
-  fillRect(bx + 49, by + 52, 52, 10, BLUE);
-  fillRect(bx + 70, by + 24, 10, 10, BLUE);
-  // base building
-  fillRect(bx + 30, by + 62, 90, 56, INK);
-  // columns (paper gaps)
-  for (const cx of [38, 55, 72, 89, 106]) {
-    fillRect(bx + cx, by + 66, 7, 48, PAPER);
-  }
-  // steps
-  fillRect(bx + 24, by + 118, 102, 7, INK);
-  fillRect(bx + 18, by + 125, 114, 7, GREY);
+function drawLines(
+  x: number, y: number, lines: string[], scale: number, lineH: number, c: number[],
+): void {
+  lines.forEach((ln, i) => drawText(x, y + i * lineH, ln, scale, c));
 }
 
-// ---- stories: tag, headline, caption, pictogram ----
-interface Story {
+// -------------------------------------------------------------- pictograms
+// Each draws a small line-art icon inside a 64x64 box at (x, y).
+function pictoTarget(x: number, y: number, r = 26): void {
+  const cx = x + 32;
+  const cy = y + 32;
+  circle(cx, cy, r, INK);
+  circle(cx, cy, Math.round(r * 0.7), INK);
+  circle(cx, cy, Math.round(r * 0.38), RED);
+  fillCircle(cx, cy, Math.max(3, Math.round(r * 0.15)), RED);
+  hline(cx - r - 4, cy, 2 * r + 9, INK);
+  vline(cx, cy - r - 4, 2 * r + 9, INK);
+}
+function pictoTunnel(x: number, y: number): void {
+  const cx = x + 32;
+  arcTop(cx, y + 40, 20, INK);
+  vline(x + 12, y + 40, 16, INK);
+  vline(x + 52, y + 40, 16, INK);
+  hline(x + 8, y + 56, 48, INK);
+  hline(x + 16, y + 50, 32, GREY);
+  fillTri(cx - 8, y + 46, cx, y + 26, cx + 8, y + 46, RED);
+  fillTri(cx - 3, y + 46, cx, y + 36, cx + 3, y + 46, [240, 180, 60]);
+}
+function pictoMine(x: number, y: number): void {
+  line(x + 8, y + 54, x + 30, y + 14, INK);
+  line(x + 30, y + 14, x + 56, y + 54, INK);
+  hline(x + 6, y + 54, 52, INK);
+  fillTri(x + 24, y + 30, x + 30, y + 20, x + 36, y + 30, GREY);
+  line(x + 40, y + 18, x + 52, y + 34, INK);
+  line(x + 52, y + 18, x + 40, y + 34, INK);
+  fillCircle(x + 20, y + 46, 2, RED);
+  fillCircle(x + 44, y + 46, 2, RED);
+}
+function pictoBurst(x: number, y: number): void {
+  const cx = x + 32;
+  const cy = y + 32;
+  for (let a = 0; a < 360; a += 30) {
+    const rad = (a * Math.PI) / 180;
+    const r1 = 8;
+    const r2 = a % 60 === 0 ? 26 : 19;
+    line(
+      Math.round(cx + r1 * Math.cos(rad)), Math.round(cy + r1 * Math.sin(rad)),
+      Math.round(cx + r2 * Math.cos(rad)), Math.round(cy + r2 * Math.sin(rad)),
+      INK,
+    );
+  }
+  fillCircle(cx, cy, 6, RED);
+}
+function pictoPodium(x: number, y: number): void {
+  fillRect(x + 18, y + 30, 28, 26, BLUE);
+  fillRect(x + 12, y + 56, 40, 4, INK);
+  vline(x + 32, y + 18, 12, INK);
+  fillCircle(x + 32, y + 14, 4, INK);
+  fillRect(x + 22, y + 38, 20, 2, PAPER);
+  fillRect(x + 22, y + 44, 20, 2, PAPER);
+}
+function pictoPlane(x: number, y: number): void {
+  line(x + 10, y + 28, x + 52, y + 28, INK);
+  line(x + 28, y + 28, x + 38, y + 42, INK);
+  line(x + 14, y + 28, x + 10, y + 18, INK);
+  fillTri(x + 52, y + 24, x + 58, y + 28, x + 52, y + 32, RED);
+  fillRect(x + 20, y + 42, 4, 5, BLUE);
+  fillRect(x + 30, y + 48, 4, 5, BLUE);
+  fillRect(x + 40, y + 43, 4, 5, BLUE);
+}
+function pictoMonitor(x: number, y: number): void {
+  rect(x + 10, y + 14, 44, 30, INK);
+  fillRect(x + 28, y + 44, 8, 8, INK);
+  fillRect(x + 20, y + 52, 24, 4, INK);
+  line(x + 36, y + 18, x + 28, y + 30, RED);
+  line(x + 28, y + 30, x + 34, y + 30, RED);
+  line(x + 34, y + 30, x + 26, y + 42, RED);
+  line(x + 35, y + 18, x + 27, y + 30, RED);
+  line(x + 27, y + 30, x + 33, y + 30, RED);
+  line(x + 33, y + 30, x + 25, y + 42, RED);
+}
+function pictoChart(x: number, y: number): void {
+  vline(x + 12, y + 10, 42, INK);
+  hline(x + 12, y + 52, 44, INK);
+  line(x + 16, y + 18, x + 28, y + 28, RED);
+  line(x + 28, y + 28, x + 40, y + 34, RED);
+  line(x + 40, y + 34, x + 52, y + 48, RED);
+  line(x + 52, y + 48, x + 46, y + 46, RED);
+  line(x + 52, y + 48, x + 50, y + 40, RED);
+  fillCircle(x + 16, y + 18, 2, RED);
+}
+function pictoMegaphone(x: number, y: number): void {
+  line(x + 16, y + 26, x + 48, y + 16, INK);
+  line(x + 16, y + 38, x + 48, y + 48, INK);
+  vline(x + 48, y + 16, 33, INK);
+  vline(x + 16, y + 26, 13, INK);
+  fillRect(x + 18, y + 38, 8, 14, INK);
+  line(x + 52, y + 24, x + 56, y + 28, RED);
+  line(x + 52, y + 32, x + 58, y + 32, RED);
+  line(x + 52, y + 40, x + 56, y + 36, RED);
+}
+function pictoChurch(x: number, y: number): void {
+  arcTop(x + 32, y + 38, 18, INK);
+  vline(x + 14, y + 38, 18, INK);
+  vline(x + 50, y + 38, 18, INK);
+  hline(x + 12, y + 56, 40, INK);
+  vline(x + 32, y + 8, 12, INK);
+  hline(x + 26, y + 12, 12, INK);
+  fillRect(x + 28, y + 44, 8, 12, BLUE);
+}
+function pictoScales(x: number, y: number): void {
+  vline(x + 32, y + 12, 38, INK);
+  hline(x + 14, y + 18, 36, INK);
+  hline(x + 24, y + 50, 16, INK);
+  line(x + 14, y + 18, x + 8, y + 32, INK);
+  line(x + 14, y + 18, x + 20, y + 32, INK);
+  hline(x + 8, y + 32, 12, INK);
+  line(x + 50, y + 18, x + 44, y + 32, INK);
+  line(x + 50, y + 18, x + 56, y + 32, INK);
+  hline(x + 44, y + 32, 12, INK);
+  fillCircle(x + 32, y + 12, 3, RED);
+}
+const PICTOS: Record<string, (x: number, y: number) => void> = {
+  target: pictoTarget,
+  tunnel: pictoTunnel,
+  mine: pictoMine,
+  burst: pictoBurst,
+  podium: pictoPodium,
+  plane: pictoPlane,
+  monitor: pictoMonitor,
+  chart: pictoChart,
+  megaphone: pictoMegaphone,
+  church: pictoChurch,
+  scales: pictoScales,
+};
+
+// ------------------------------------------------------------------- layout
+interface Cell {
   tag: string;
   headline: string;
   caption: string;
-  pic: (bx: number, by: number) => void;
+  picto: string;
 }
-const STORIES: Story[] = [
-  {
-    tag: "USA",
-    headline: "EXECUTED AT FORT HOOD",
-    caption:
-      "Ex-Army Maj. Nidal Hasan, who killed 13 in 2009, shot by firing squad. The Supreme Court refused a last halt.",
-    pic: picCourthouse,
-  },
+
+const GRID: Cell[] = [
   {
     tag: "CHINA",
-    headline: "26 DIE IN TUNNEL FIRE",
-    caption:
-      "A lorry fire in a Guangdong expressway tunnel kills 26 people in China.",
-    pic: picTunnelFire,
+    headline: "TUNNEL FIRE KILLS 26",
+    caption: "LORRY FIRE IN A GUANGDONG EXPRESSWAY TUNNEL KILLS 26 PEOPLE.",
+    picto: "tunnel",
   },
   {
     tag: "PAKISTAN",
-    headline: "ATTACK AT REKO DIQ MINE",
-    caption:
-      "Militants hit the Reko Diq mine in Balochistan: 8 killed, about 30 staff taken hostage. The army moves in.",
-    pic: picMine,
-  },
-  {
-    tag: "GULF",
-    headline: "GULF TENSIONS RISE",
-    caption:
-      "Houthis threaten Riyadh and Aramco; Iran warns it can hit US bases. A US F-16 fell near Hormuz, pilot safe.",
-    pic: picGulf,
+    headline: "MINE ATTACK 8 KILLED",
+    caption: "MILITANTS HIT THE REKO DIQ MINE: 8 KILLED, ABOUT 30 STAFF HELD HOSTAGE.",
+    picto: "mine",
   },
   {
     tag: "UKRAINE",
-    headline: "600,000 RUSSIAN DEAD",
-    caption:
-      "UK spy chief: more than 600,000 Russian troops have been killed in the Ukraine war.",
-    pic: picSoldier,
+    headline: "600,000 KILLED",
+    caption: "UK SPY CHIEF: OVER 600,000 RUSSIAN TROOPS HAVE BEEN KILLED.",
+    picto: "burst",
   },
   {
-    tag: "USA",
-    headline: "WALTZ TO PRESS PODIUM",
-    caption:
-      "Trump names Mike Waltz press secretary from 1 January. Ex-adviser John Bolton is jailed for 6 months.",
-    pic: picCapitol,
+    tag: "USA - POLITICS",
+    headline: "WALTZ NAMED",
+    caption: "TRUMP NAMES MIKE WALTZ PRESS SECRETARY; EX-ADVISER BOLTON JAILED 6 MONTHS.",
+    picto: "podium",
+  },
+  {
+    tag: "CUBA",
+    headline: "LEAFLETS IN HAVANA",
+    caption: "SMALL PLANE DROPS LEAFLETS URGING FREE ELECTIONS; CUBA CONDEMNS THE AIRSPACE VIOLATION.",
+    picto: "plane",
+  },
+  {
+    tag: "GREECE",
+    headline: "TAX SITE HACKED",
+    caption: "CYBER-ATTACK TAKES GREECE'S TAX PORTAL OFFLINE FOR HOURS.",
+    picto: "monitor",
+  },
+  {
+    tag: "MARKETS",
+    headline: "BITCOIN UNDER 41K",
+    caption: "BITCOIN FALLS BELOW $41,000, ROUGHLY HALF ITS VALUE IN A MONTH.",
+    picto: "chart",
+  },
+  {
+    tag: "LEBANON",
+    headline: "HEZBOLLAH MOBILISES",
+    caption: "QASSEM LAUNCHES A CAMPAIGN TO DEFEND THE GROUP'S EXISTENCE.",
+    picto: "megaphone",
+  },
+  {
+    tag: "VATICAN",
+    headline: "ABUSE IN ORDERS",
+    caption: "VATICAN REPORT: MANY NUNS AND FRIARS ABUSED BY SUPERIORS.",
+    picto: "church",
+  },
+  {
+    tag: "USA - COURTS",
+    headline: "MANGIONE 25 YEARS",
+    caption: "LAWYERS SEEK A 25-YEAR MAXIMUM; PROSECUTORS WANT LIFE.",
+    picto: "scales",
   },
 ];
 
-// ---- compose the front page ----
-function drawPanel(x: number, y: number, w: number, h: number, s: Story): void {
+const GULF_BULLETS: string[] = [
+  "HOUTHIS THREATEN RIYADH, INCLUDING ARAMCO HQ",
+  "SAUDI-LED COALITION HITS BACK",
+  "IRAN FM: CAN BOMB US BASES, NOT US SOIL",
+  "UN CHIEF: HORMUZ COULD REOPEN",
+  "US F-16 DOWN NEAR HORMUZ, PILOT SAFE",
+];
+
+function drawCell(x: number, y: number, w: number, h: number, cell: Cell): void {
   fillRect(x, y, w, h, PANEL);
-  // border
-  fillRect(x, y, w, 3, INK);
-  fillRect(x, y + h - 3, w, 3, INK);
-  fillRect(x, y, 3, h, INK);
-  fillRect(x + w - 3, y, 3, h, INK);
-  // region tag
-  drawText(x + 16, y + 13, s.tag, 2, RED);
-  // headline (wrapped, scale 3)
-  const headLines = wrapText(s.headline, 3, w - 32);
-  let hy = y + 36;
-  for (const ln of headLines) {
-    drawText(x + 16, hy, ln, 3, INK);
-    hy += 26;
-  }
-  // rule under headline
-  fillRect(x + 16, y + 66, w - 32, 2, GREY);
-  // pictogram box
-  const picX = x + 16;
-  const picY = y + 78;
-  s.pic(picX, picY);
-  fillRect(picX, picY, 150, 3, INK);
-  fillRect(picX, picY + 147, 150, 3, INK);
-  fillRect(picX, picY, 3, 150, INK);
-  fillRect(picX + 147, picY, 3, 150, INK);
-  // caption, wrapped at scale 2
-  const capLines = wrapText(s.caption, 2, w - 16 - 166 - 16);
-  let cy = y + 82;
-  for (const ln of capLines) {
-    drawText(x + 182, cy, ln, 2, INK);
-    cy += 19;
-  }
+  rect(x, y, w, h, INK);
+  drawText(x + 8, y + 9, cell.tag, 1, RED);
+  const headLines = wrap(cell.headline, 9);
+  drawLines(x + 8, y + 25, headLines, 3, 24, INK);
+  const picY = y + 25 + headLines.length * 24 + 12;
+  const picX = x + Math.round((w - 64) / 2);
+  rect(picX - 3, picY - 3, 70, 70, GREY);
+  PICTOS[cell.picto](picX, picY);
+  const capLines = wrap(cell.caption, 28);
+  drawLines(x + 8, picY + 76, capLines.slice(0, 4), 1, 9, INK);
 }
 
-function compose(): void {
-  fillAll(PAPER);
-  // masthead
-  drawTextCentered(512, 32, "THE WORLD IN ONE DAY", 7, INK);
-  fillRect(28, 92, 968, 5, RED);
-  fillRect(28, 101, 968, 2, INK);
-  // date line
-  drawTextCentered(512, 112, "SUNDAY 6 DECEMBER 2026", 4, RED);
-  // kicker
-  drawTextCentered(512, 152, "SIX STORIES FROM AROUND THE WORLD", 2, INK);
-  // grid: 2 columns x 3 rows
-  const colW = 476;
-  const rowH = 261;
-  const gx = [28, 520];
-  const gy = [186, 461, 736];
-  for (let i = 0; i < 6; i++) {
-    drawPanel(gx[i % 2], gy[Math.floor(i / 2)], colW, rowH, STORIES[i]);
+function drawPage(): void {
+  fillRect(0, 0, W, H, PAPER);
+  rect(14, 14, W - 28, H - 28, INK);
+
+  // Masthead.
+  drawTextCentered(30, "THE WORLD IN ONE DAY", 6, INK);
+  fillRect(24, 84, W - 48, 3, RED);
+  drawTextCentered(96, "SUNDAY 6 DECEMBER 2026", 3, RED);
+  drawTextCentered(124, "TWELVE STORIES FROM AROUND THE WORLD", 2, INK);
+  hline(24, 148, W - 48, INK);
+  hline(24, 152, W - 48, INK);
+
+  // Lead panel: Fort Hood execution.
+  const lx = 24;
+  const ly = 162;
+  const lw = 580;
+  const lh = 272;
+  fillRect(lx, ly, lw, lh, PANEL);
+  rect(lx, ly, lw, lh, INK);
+  drawText(lx + 16, ly + 14, "USA - TEXAS", 2, RED);
+  drawText(lx + 16, ly + 40, "FIRING SQUAD EXECUTES", 3, INK);
+  drawText(lx + 16, ly + 66, "FORT HOOD KILLER", 3, INK);
+  const tpx = lx + lw - 140;
+  const tpy = ly + 34;
+  rect(tpx - 4, tpy - 4, 128, 128, GREY);
+  pictoTarget(tpx + 32, tpy + 32, 44);
+  drawLines(
+    lx + 16, ly + 106,
+    wrap("EX-ARMY MAJ. NIDAL HASAN, WHO KILLED 13 PEOPLE IN 2009, IS EXECUTED AT FORT HOOD AFTER THE SUPREME COURT DENIED A FINAL HALT.", 35),
+    2, 16, INK,
+  );
+  hline(lx + 16, ly + 224, lw - 32, GREY);
+  drawText(lx + 16, ly + 236, "13 KILLED IN 2009 - SUPREME COURT DENIED A FINAL HALT", 1, RED);
+
+  // Gulf cluster panel.
+  const gx = 616;
+  const gy = 162;
+  const gw = 384;
+  const gh = 272;
+  fillRect(gx, gy, gw, gh, PANEL);
+  rect(gx, gy, gw, gh, INK);
+  drawText(gx + 16, gy + 14, "THE GULF", 2, RED);
+  drawText(gx + 16, gy + 40, "GULF ON EDGE", 3, INK);
+  let by = gy + 78;
+  for (const b of GULF_BULLETS) {
+    const lines = wrap(b, 28);
+    fillRect(gx + 16, by + 5, 6, 6, RED);
+    drawLines(gx + 30, by, lines, 2, 15, INK);
+    by += lines.length * 15 + 7;
   }
+
+  // Grid of ten stories: 5 columns x 2 rows.
+  const cellW = 185;
+  const cellH = 248;
+  const gapX = 12;
+  const gapY = 12;
+  const gridY = 466;
+  GRID.forEach((cell, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    drawCell(24 + col * (cellW + gapX), gridY + row * (cellH + gapY), cellW, cellH, cell);
+  });
+
+  // Footer.
+  drawTextCentered(986, "SOURCES: REUTERS - AP - BBC - CNBC", 1, GREY);
 }
 
-// ---- minimal PNG encoder (RGB, filter 0, zlib deflate) ----
-const CRC_TABLE: Uint32Array = (() => {
-  const t = new Uint32Array(256);
+// -------------------------------------------------------------- PNG encode
+const CRC_TABLE: number[] = (() => {
+  const t: number[] = [];
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -442,47 +532,50 @@ const CRC_TABLE: Uint32Array = (() => {
 })();
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
-function chunk(type: string, data: Buffer): Buffer {
+function pngChunk(type: string, data: Buffer): Buffer {
   const out = Buffer.alloc(12 + data.length);
   out.writeUInt32BE(data.length, 0);
   out.write(type, 4, "ascii");
   data.copy(out, 8);
-  out.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "ascii"), data])), 8 + data.length);
+  const crcBuf = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  out.writeUInt32BE(crc32(crcBuf), 8 + data.length);
   return out;
 }
 function encodePNG(): Buffer {
+  const raw = Buffer.alloc(H * (1 + W * 3));
+  for (let y = 0; y < H; y++) {
+    raw[y * (1 + W * 3)] = 0;
+    img.copy(raw, y * (1 + W * 3) + 1, y * W * 3, (y + 1) * W * 3);
+  }
+  const idat = zlib.deflateSync(raw, { level: 9 });
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(W, 0);
   ihdr.writeUInt32BE(H, 4);
   ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // color type RGB
+  ihdr[9] = 2; // colour type: RGB
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
-  const raw = Buffer.alloc(H * (1 + W * 3));
-  for (let y = 0; y < H; y++) {
-    raw[y * (1 + W * 3)] = 0;
-    raw.set(px.subarray(y * W * 3, (y + 1) * W * 3), y * (1 + W * 3) + 1);
-  }
-  const idat = deflateSync(raw, { level: 9 });
   return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", idat),
-    chunk("IEND", Buffer.alloc(0)),
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", idat),
+    pngChunk("IEND", Buffer.alloc(0)),
   ]);
 }
 
-// ---- main ----
+// --------------------------------------------------------------------- main
 function main(): void {
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR || path.join(process.cwd(), "out");
-  fs.mkdirSync(outDir, { recursive: true });
-  compose();
+  drawPage();
   const png = encodePNG();
-  fs.writeFileSync(path.join(outDir, "entry.png"), png);
+  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? path.join(process.cwd(), "out");
+  fs.mkdirSync(outDir, { recursive: true });
+  const outPath = path.join(outDir, "entry.png");
+  fs.writeFileSync(outPath, png);
+  console.log(`wrote ${outPath} (${png.length} bytes, ${W}x${H})`);
 }
 
 main();
